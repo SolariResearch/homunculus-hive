@@ -1,0 +1,32 @@
+name: Rebuild shared knowledge
+on:
+  workflow_dispatch:
+  issues:
+    types: [opened, edited, closed, reopened, deleted, locked, unlocked]
+  schedule:
+    - cron: '37 4 * * *'
+permissions:
+  contents: write
+  issues: read
+concurrency:
+  group: hive
+  cancel-in-progress: false
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: main
+      - run: python3 master.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: |
+          git config user.name "Hive"
+          git config user.email "noreply@github.com"
+          git add maroll.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Refresh Maroll combat statistics"
+            git push origin HEAD:main
+          fi
