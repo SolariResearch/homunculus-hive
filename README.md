@@ -12,7 +12,7 @@ Optional add-on for the Windows **Homunculus Command** app with the Focus Brain 
 py install.py "C:\Games\Maroll\Homunculus Command"
 ```
 
-4. Open Command, select **Hive mind**, and reload the game AI by changing maps or relogging. Keep Command open while playing. The installer checks for the expected source hooks and stops if they are missing. Run it again to refresh the Python modules. To uninstall, restore the backups.
+4. Open Command, select **Hive mind**, and reload the game AI by changing maps or relogging. Keep Command open while playing. Combat tournaments additionally require the multi-type Command simulator (`tests/run.py` and `tests/sim.lua`) and Python with `lupa.lua51`. These existing local game dependencies are not distributed here. Without them the tests stop and the current tactics remain in place. The installer checks for the expected source hooks and stops if they are missing. Run it again to refresh the Python modules. To uninstall, restore the backups.
 
 ## Your choices
 
@@ -22,9 +22,21 @@ py install.py "C:\Games\Maroll\Homunculus Command"
 
 ## How it learns
 
-Every clean, unassisted kill supplies a monster ID, the original prediction in seconds, and the measured attack time. Summaries from before installation cannot reproduce historical fight order. After at least 96 examples, local search can propose an eight-coefficient recurrence for correcting estimates. It combines the previous correction, current prediction error, previous error and their products. A generated rule changes predicted kill time by at most -20% to +35%. It cannot issue commands or change skills.
+Every clean, unassisted kill supplies a monster ID, the original prediction in seconds, and the measured attack time. Summaries from before installation cannot reproduce historical fight order. After at least 96 examples, local search can grow, prune and recombine two mathematical expressions. One predicts the correction, the other decides what to remember. Both can reuse the previous correction, prediction error, memory and observed residual. Each expression can contain up to 49 tokens. Successful mutations become more likely. Existing eight-number rules still work. Command updates local corrections about every ten seconds. A generated rule changes predicted kill time by at most -20% to +35%. It cannot issue commands or change skills.
 
 The search keeps up to 384 recent observations for evaluation. It scores each prediction before updating from the outcome. It uses relative absolute error with a one-second denominator floor, a cap of 2 and an extra 25% penalty for predicting too little time. Training excludes the last 32 observations. A candidate must improve on held-out replay, then face 32 later clean kills. It must beat both current and original rules by at least 5% plus a small margin, including a separate replay starting with empty memory, and outperform the incumbent in both halves. A later block can restore the original. These tests measure prediction accuracy on completed fights, not survival or EXP. A new rule may never qualify.
+
+## Combat experiments
+
+Open **Hive mind** for the current version and latest result. **Run trial** uses the active companion or the most recently reported type. Automatic testing requires a fresh report, at least 24 additional kills and 30 minutes since the previous trial. **Restore original tactics** clears the active combat adjustment and pauses new tournaments. **Resume** enables testing again. These controls leave prediction training in place.
+
+Each generation mutates small numerical circuits that score legal plans. A circuit can use risk, missing HP, pressure on the owner, target distance, reward, pursuit, SP, recovery, Emergency Avoid or Mental Change. It can combine previous nodes into new decisions. It cannot grant a skill, change manual commands, rewrite the evaluator or execute downloaded code. The learner changes its preferred mutations, screening penalties and practice maps using results from earlier generations.
+
+A separate simulator checks the best proposal in ten pairs across five maps and varied stats. A challenger needs 3% more EXP overall and gains on two maps. Any additional death for either player or companion in any pair, an invalid skill, or losing every kill on a productive case disqualifies it. It must repeat this on fresh terrain. Verification uses synthetic profiles and models the effects of only two Lif buffs. It cannot guarantee live benefits. All other species receive skill compatibility checks but their unique skill effects are not simulated.
+
+The game reads accepted tactics about every ten seconds. Command keeps a local version history and restores original tactics if it sees two deaths before 20 kills in a monitored block. Keep Command running for monitoring. The local learner also retains up to 32 prediction revisions. There are no automatic source code downloads.
+
+**Also share verified tactics** is separately optional. After the first monitored block of 20 kills, a retained circuit can accompany your public issue as a type ID and up to 64 integers. Other installations can try it as a proposal. Each installation verifies it independently. Clearing the box removes the suggestion on the next successful statistics upload. Old public copies may remain.
 
 ## Shared data
 

@@ -109,12 +109,22 @@ local function chaseShare(kind,fast)""")
   S.ruleAt=S.now
   pcall(ruleRead)
  end''')
+    if '-- Tactics v1.' not in lua:
+        circuit=Path(__file__).with_name('tactics.lua').read_text('ascii')
+        lua=edit(lua,'local function better(a,b)',circuit+'\nlocal function better(a,b)')
+        lua=edit(lua,'S.rulePath=', 'S.circuitPath="./AI/USER_AI/FocusTactics_"..base\n S.rulePath=')
+        lua=edit(lua,'pcall(ruleRead)','pcall(ruleRead);pcall(readCircuit)')
+        lua=edit(lua,'o.p=p;o.u=u-p*cost','o.p=p;o.u=u-p*cost+circuitValue(o,p,gain,t,follow,low,rate)')
     compile(ui,str(app),'exec')
     client=Path(__file__).with_name('hive.py').read_bytes()
     compile(client,str(module),'exec')
     learner=Path(__file__).with_name('hive_learn.py').read_bytes()
     compile(learner,'hive_learn.py','exec')
     changes={folder/'hive_learn.py':learner,module:client,brain:lua.encode('latin1'),app:ui.encode('utf8')}
+    for name in ('hive_evolve.py','hive_verify.py'):
+        raw=Path(__file__).with_name(name).read_bytes()
+        compile(raw,name,'exec')
+        changes[folder/name]=raw
     original={p:p.read_bytes() if p.exists() else None for p in changes}
     done=[]
     try:

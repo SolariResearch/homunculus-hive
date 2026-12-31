@@ -1,5 +1,5 @@
 """Local-only search for better online kill-time predictors."""
-import json, random, re, math, os, tempfile
+import json, random, re, os, tempfile
 from pathlib import Path
 
 ZERO=[0]*8
@@ -8,6 +8,11 @@ def clip(v): return max(-.20,min(.35,v))
 def update(rule,x,previous,actual):
     # Coefficients in hundredths. Degree-two feedback with a clipped residual.
     error=max(-.7,min(.7,actual-x))
+    if isinstance(rule,dict):
+        args=x,previous,error,max(-.7,min(.7,actual))
+        value=evaluate(rule['prediction'],*args)
+        memory=evaluate(rule['memory'],*args)
+        return clip(value),max(-.7,min(.7,memory))
     a,b,c,d,e,f,g,h=rule
     return clip((a*x+b*error+c*previous+d*x*error+e*error*abs(error)
                  +f*previous*error+g*abs(error)*x+h*previous*abs(previous))/100),error
@@ -25,19 +30,125 @@ def replay(rule,events):
 def loss(rule,events,start):
     return sum(replay(rule,events)[0][start:])/max(1,len(events)-start)
 
-def search(events,current,total):
+# Variable-length postfix expressions. Tokens are local data, never source code.
+# Recurrence variables: x = correction, p = memory, e = error, y = target residual.
+# Each expression has its own output. Both outputs see the same previous state.
+OPS=('+','-','*','min','max','mean','abs','neg')
+TERMS=('x','p','e','y',-0.5,0.0,0.1,0.25,0.5,0.75,1.0)
+MUTATIONS=('replace','grow','prune','mix','scale')
+MAX_TOKENS=49
+HOLD=[100,0,0,0,0,0,0,0]
+
+
+def evaluate(expr,x,p,e,y):
+    stack=[]
+    if not 1<=len(expr)<=MAX_TOKENS:
+        raise ValueError('Invalid expression size')
+    for token in expr:
+        if token=='x': stack.append(x)
+        elif token=='p': stack.append(p)
+        elif token=='e': stack.append(e)
+        elif token=='y': stack.append(y)
+        elif type(token) in (float,int) and -1<=token<=1: stack.append(token)
+        elif token=='abs': stack[-1]=abs(stack[-1])
+        elif token=='neg': stack[-1]=-stack[-1]
+        else:
+            b=stack.pop()
+            a=stack.pop()
+            if token=='+': v=a+b
+            elif token=='-': v=a-b
+            elif token=='*': v=a*b
+            elif token=='min': v=min(a,b)
+            elif token=='max': v=max(a,b)
+            elif token=='mean': v=(a+b)*.5
+            else: raise ValueError('Unknown expression token')
+            stack.append(max(-2,min(2,v)))
+    if len(stack)!=1: raise ValueError('Invalid expression shape')
+    return stack[0]
+
+
+def tree_span(expr,rng):
+    end=rng.randrange(1,len(expr)+1)
+    start=end
+    need=1
+    while need:
+        start-=1
+        token=expr[start]
+        if token in OPS[:6]: need+=1
+        elif token not in OPS: need-=1
+    return start,end
+
+
+def mutate(parent,donor,op,rng):
+    key='prediction' if rng.random()<.65 else 'memory'
+    expr=parent[key]
+    start,end=tree_span(expr,rng)
+    part=expr[start:end]
+    if op=='replace': part=[rng.choice(TERMS)]
+    elif op=='grow':
+        if rng.random()<.2: part+=[rng.choice(OPS[-2:])]
+        else: part+=[rng.choice(TERMS),rng.choice(OPS[:6])]
+    elif op=='prune':
+        a,b=tree_span(part,rng)
+        part=part[a:b]
+        if rng.random()<.5: start,end=0,len(expr)
+    elif op=='mix':
+        other=donor[rng.choice(('prediction','memory'))]
+        a,b=tree_span(other,rng)
+        part=other[a:b]
+    elif op=='scale': part+=[round(rng.uniform(-1,1),2),'*']
+    updated=expr[:start]+part+expr[end:]
+    return {**parent,key:updated} if len(updated)<=MAX_TOKENS else parent
+
+
+def evolve(events,current,total,weights):
+    # Only the training prefix reaches this function. Success on that prefix
+    # changes how the next generation proposes rules, never the test criterion.
     rng=random.Random(total)
-    population=[ZERO,current,[75,25,0,0,0,0,0,0],[30,50,0,0,0,0,0,0]]
-    for generation in range(4):
+    population=[
+        dict(prediction=['y'],memory=['e']),
+        dict(prediction=['x','y','mean'],memory=['y']),
+        dict(prediction=['p','y','mean'],memory=['y']),
+        dict(prediction=['x','e',.25,'*','+'],memory=['e']),
+        dict(prediction=['x','p','e','mean','+'],memory=['p','e','mean'])]
+    if isinstance(current,dict): population.append(current)
+    scores={}
+    def fitness(rule):
+        key=tuple(rule['prediction']),tuple(rule['memory'])
+        if key not in scores:
+            scores[key]=loss(rule,events,8)+.0001*sum(map(len,key))
+        return scores[key]
+    for _ in range(5):
         pool=list(population)
-        for _ in range(28):
-            child=rng.choice(population).copy()
-            for _ in range(rng.randint(1,4)):
-                j=rng.randrange(8)
-                child[j]=max(-100,min(100,child[j]+rng.randint(-60,60)))
+        counts={op:0 for op in MUTATIONS}
+        wins=counts.copy()
+        for _ in range(24):
+            parent=rng.choice(population)
+            op=rng.choices(MUTATIONS,[weights[o] for o in MUTATIONS])[0]
+            child=mutate(parent,rng.choice(population),op,rng)
+            if child in pool: continue
+            counts[op]+=1
+            if fitness(child)<fitness(parent): wins[op]+=1
             pool.append(child)
-        population=sorted(pool,key=lambda r:loss(r,events,8)+.0001*sum(v!=0 for v in r))[:5]
+        for op,n in counts.items():
+            if n: weights[op]=round(.8*weights[op]+.2*(.2+3*wins[op]/n),4)
+        population=sorted(pool,key=fitness)[:6]
     return population[0]
+
+
+def search(events,current,total):
+    return evolve(events,current,total,dict.fromkeys(MUTATIONS,1.0))
+
+
+def record(state,total,event,rule):
+    # Keep a rollback lineage independently of the rolling fight window.
+    state['revision']=state.get('revision',0)+1
+    history=state.setdefault('versions',[])
+    history.append(dict(revision=state['revision'],at=total,event=event,
+                        old=state['rule'],rule=rule,audit=state.get('audit',{})))
+    state['versions']=history[-32:]
+    state['rule']=rule
+
 
 def beats(new,old,events,start,margin):
     a,b=loss(new,events,start),loss(old,events,start)
@@ -62,7 +173,7 @@ def advance(state,events,total):
                 state['audit'][label]=[round(loss(r,sample,i),6),round(loss(r,fresh,0),6)]
         if i>=32 and all(beats(candidate,r,fresh,0,.05) for r in [current,ZERO]) and all(beats(candidate,r,sample,i,.05) for r in [current,ZERO]) and all(
             beats(candidate,current,sample[:j],j-16,0) for j in [i+16,end]):
-            state['rule']=current=candidate
+            record(state,total,'promote',candidate)
             state['promotions']+=1
             state['result']='Retained after 32 new fights'
         else: state['result']='Trial rejected'
@@ -71,14 +182,24 @@ def advance(state,events,total):
         return
     if total<96 or total-state['checked']<32: return
     state['checked']=total
-    if current!=ZERO and beats(ZERO,current,events,len(events)-32,.05):
-        state['rule']=ZERO
-        state['result']='Original rule restored'
-        return
+    if current!=ZERO:
+        candidates=[ZERO]
+        lineage=state.get('versions',[])
+        if lineage and lineage[-1]['event']=='promote':
+            candidates.append(lineage[-1]['old'])
+        start=len(events)-32
+        fallback=min(candidates,key=lambda r:loss(r,events,start))
+        if beats(fallback,current,events,start,.05):
+            state['audit']={'rollback_at':total,'before':loss(current,events,start),
+                            'after':loss(fallback,events,start)}
+            record(state,total,'rollback',fallback)
+            state['result']='Original rule restored' if fallback==ZERO else 'Previous rule restored'
+            return
     if loss(current,events,len(events)-32)<.04:
         state['result']='Current error is low'
         return
-    candidate=search(events[:-32],current,total)
+    weights=state.setdefault('proposal_weights',dict.fromkeys(MUTATIONS,1.0))
+    candidate=evolve(events[:-32],current,total,weights)
     i=len(events)-32
     if all(beats(candidate,r,events,i,.05) for r in [current,ZERO]):
         state['trial']={'rule':candidate,'at':total}
@@ -116,7 +237,10 @@ def process(path):
         advance(state,state['history'],state['total'])
         rule=state['rule']
         _,mem=replay(rule,state['history'])
-        lines=[' '.join(map(str,rule))]
+        # Lua reads the identity recurrence for evolved programs and holds
+        # the calculated per-monster corrections until the next local scan.
+        header=HOLD if isinstance(rule,dict) else rule
+        lines=[' '.join(map(str,header))]
         if rule!=ZERO:
             lines.extend(f'{k} {x:.8f} {p:.8f}' for k,(x,p) in mem.items())
         atomic(output,'\n'.join(lines)+'\n')
@@ -125,6 +249,8 @@ def process(path):
     trial=state.get('trial')
     detail=f"{total-trial['at']}/32 new fights" if trial else state['result']
     mode='Adapted' if state['rule']!=ZERO else 'Original'
+    if isinstance(state['rule'],dict):
+        mode=f"Evolved v{state.get('revision',1)}"
     audit=state.get('audit',{})
     evidence=''
     if 'candidate' in audit:

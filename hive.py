@@ -44,10 +44,15 @@ def gh(path,data=None,method='POST'):
     if proc.returncode: raise RuntimeError('Upload failed. Check GitHub CLI sign-in and permissions.')
     return json.loads(proc.stdout)
 
-def upload(user,expected=None):
+def upload(user,expected=None,share_tactics=False):
     rows=snapshot(user)
     if not rows: return 'No completed encounters to share'
-    body=json.dumps(rows,separators=(',',':'))
+    from hive_evolve import offers
+    hints=offers(user) if share_tactics else []
+    while True:
+        body=json.dumps(dict(records=rows,tactics=hints) if hints else rows,separators=(',',':'))
+        if len(body)<64000:break
+        rows=rows[:-20]
     login=gh('user')['login']
     if expected and login!=expected: raise RuntimeError('GitHub account changed. Re-enable sharing to confirm.')
     path='repos/'+REPO+'/issues'
@@ -88,7 +93,8 @@ def install_cache(user,obj):
         f.write('\n'.join(lines)+'\n')
     try: os.replace(f.name,user/CACHE)
     finally: Path(f.name).unlink(missing_ok=True)
-    return f"{obj['contributors']} contributors  ·  {len(lines)} records  ·  {kills} kills  ·  {deaths} deaths"
+    people='contributor' if obj['contributors']==1 else 'contributors'
+    return f"{obj['contributors']} {people}  ·  {len(lines)} records  ·  {kills} kills  ·  {deaths} deaths"
 
 class Sync:
     def __init__(self,app):
@@ -98,6 +104,9 @@ class Sync:
         self.status='Waiting for first sync'
         self.epoch=0
         self.account=app.settings.get('hiveAccount')
+        from hive_evolve import Coach
+        self.proposals=[]
+        self.coach=Coach(app)
         self.reports={}
         self.learning=False
         self.study()
@@ -135,11 +144,14 @@ class Sync:
                 obj=download()
                 if epoch!=self.epoch: return
                 report=install_cache(self.user,obj)
+                from hive_evolve import valid
+                self.proposals=[item for item in obj.get('tactics',[])[:63] if type(item)==list and len(item)==2
+                                  and type(item[0]) is int and item[0] in TYPES and valid(item[1])]
             except Exception:
                 report='Download failed · previous knowledge retained'
             extra='Downloads only'
             if share and epoch==self.epoch:
-                try: extra=upload(self.user,self.account)
+                try: extra=upload(self.user,self.account,self.app.settings.get('hiveTactics',False))
                 except RuntimeError as exc: extra=str(exc)
                 except Exception: extra='Upload unavailable · retrying next sync'
             if epoch==self.epoch:
@@ -151,17 +163,31 @@ def page(app):
     import tkinter as tk
     from tkinter import ttk
     app.heading('Hive mind','Shared combat knowledge for Maroll. Local experience has priority.')
-    lab=app.card('Learning rule')
+    sync=app.hive
+    coach=sync.coach
+    tactics=app.card('Combat experiments')
+    status=app.label(tactics,'',11,anchor='w',justify='left',wraplength=650)
+    status.pack(fill='x',padx=20,pady=(0,8))
+    app.text(tactics,'After 24 more kills, Command can run a trial every 30 minutes. A challenger must pass twice on five maps. Restoring original tactics pauses trials.')
+    row=tk.Frame(tactics,bg=tactics.cget('bg'))
+    row.pack(fill='x',padx=20,pady=(0,14))
+    run=app.button(row,'Run trial',coach.start,True)
+    run.pack(side='left')
+    app.button(row,'Restore original tactics',coach.reset).pack(side='left',padx=8)
+    app.button(row,'Resume',lambda:coach.reset(False)).pack(side='left')
+    lab=app.card('Prediction and memory')
     info=app.label(lab,'',11,anchor='w',justify='left',wraplength=660)
     info.pack(fill='x',padx=20,pady=(0,10))
-    app.text(lab,'After 96 clean kills, promising rules must beat the current prediction on 32 new fights. Only kill-time estimates change. Replays stay on this PC.')
+    app.text(lab,'After 96 clean kills, new prediction and memory rules must also improve the next 32 fights for a fresh learner. Replays stay on this PC.')
     box=app.card('GitHub sync')
-    sync=app.hive
     label=app.label(box,'',11,anchor='w',justify='left',wraplength=660)
     label.pack(fill='x',padx=20,pady=(0,14))
     def refresh():
         if label.winfo_exists():
             label.configure(text=sync.status)
+            who=app.homunculus(coach.target) or 'No companion'
+            status.configure(text=who+'  ·  '+coach.note)
+            app.enable(run, bool(coach.target) and not coach.busy)
             reports=sync.reports
             prefix=app.homunculus(app.active_file)
             info.configure(text=reports.get('error') or ((prefix+'  ·  '+reports.get(app.active_file,'Waiting for clean kills')) if prefix else 'Waiting for a live companion'))
@@ -169,11 +195,13 @@ def page(app):
     refresh()
     read=tk.BooleanVar(value=app.settings.get('hiveRead',True))
     share=tk.BooleanVar(value=app.settings.get('hiveShare',False))
+    tactics_opt=tk.BooleanVar(value=app.settings.get('hiveTactics',False))
+    app.vars['hiveTactics']=tactics_opt
     app.vars['hiveRead']=read
     app.vars['hiveShare']=share
     def toggle():
         sync.epoch+=1
-        if not read.get(): share.set(False)
+        if not read.get(): share.set(False);sync.proposals=[]
         if share.get():
             try: sync.account=gh('user')['login']
             except Exception:
@@ -181,6 +209,9 @@ def page(app):
                 from tkinter import messagebox
                 messagebox.showwarning('GitHub sign-in needed','Install GitHub CLI and run gh auth login before sharing.')
         else: sync.account=None
+        if not share.get():tactics_opt.set(False)
+        tactics_box.configure(state='normal' if share.get() else 'disabled')
+        app.set_setting('hiveTactics',tactics_opt.get())
         app.set_setting('hiveAccount',sync.account)
         app.set_setting('hiveRead',read.get())
         app.set_setting('hiveShare',share.get())
@@ -196,6 +227,9 @@ def page(app):
     ttk.Checkbutton(box,text='Download community stats every 15 minutes',variable=read,command=toggle).pack(anchor='w',padx=16)
     upload_box=ttk.Checkbutton(box,text='Share my combat statistics publicly under my GitHub username',variable=share,command=toggle,state='normal' if read.get() else 'disabled')
     upload_box.pack(anchor='w',padx=16,pady=(6,12))
+    tactics_box=ttk.Checkbutton(box,text='Also share verified tactics after 20 live kills',variable=tactics_opt,
+        command=lambda:app.set_setting('hiveTactics',tactics_opt.get()),state='normal' if share.get() else 'disabled')
+    tactics_box.pack(anchor='w',padx=16,pady=(0,10))
     app.text(box,'Sharing uses the signed-in GitHub CLI. It publishes monster IDs, companion types, HP bands, kills, deaths, damage and fight times. No game account IDs or character names. Turning sharing off stops future uploads. Close your GitHub issue to withdraw from the next aggregate.')
     app.button(box,'Sync now',sync.start,True).pack(anchor='w',padx=20,pady=(0,16))
     app.text(box,'Keep Command open while playing. The AI checks the local cache every minute. Offline play uses the last valid download.')
